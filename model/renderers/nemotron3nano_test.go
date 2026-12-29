@@ -55,6 +55,54 @@ func TestNemotron3NanoRenderer_Images(t *testing.T) {
 	}
 }
 
+func TestNemotron3NanoRendererThinkToggles(t *testing.T) {
+	for _, tc := range []nemotronReferenceCase{
+		{
+			name:     "path in user message",
+			messages: []api.Message{{Role: "user", Content: "Fix src/thinking/plan.py and /think/log."}},
+			think:    thinkFalse(),
+			expected: "<|im_start|>system\n<|im_end|>\n" +
+				"<|im_start|>user\nFix src/thinking/plan.py and /think/log.<|im_end|>\n" +
+				"<|im_start|>assistant\n<think></think>",
+		},
+		{
+			name:     "URL in system message",
+			messages: []api.Message{{Role: "system", Content: "Visit https://example.com/no_think"}},
+			think:    thinkTrue(),
+			expected: "<|im_start|>system\nVisit https://example.com/no_think<|im_end|>\n" +
+				"<|im_start|>assistant\n<think>\n",
+		},
+		{
+			name: "leading toggle with an image",
+			messages: []api.Message{
+				{Role: "user", Content: "/no_think Describe this image.", Images: []api.ImageData{api.ImageData("img1")}},
+			},
+			think: thinkTrue(),
+			expected: "<|im_start|>system\n<|im_end|>\n" +
+				"<|im_start|>user\n[img-0]  Describe this image.<|im_end|>\n" +
+				"<|im_start|>assistant\n<think></think>",
+		},
+		{
+			name:     "standalone toggle next to literal text",
+			messages: []api.Message{{Role: "user", Content: "src/think\t/no_think\n</think> <_end_think>"}},
+			think:    thinkTrue(),
+			expected: "<|im_start|>system\n<|im_end|>\n" +
+				"<|im_start|>user\nsrc/think\t\n</think> <_end_think><|im_end|>\n" +
+				"<|im_start|>assistant\n<think></think>",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := RenderWithRenderer("nemotron-3-nano", tc.messages, nil, tc.think)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tc.expected, got); diff != "" {
+				t.Fatalf("prompt (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestNemotron3NanoRendererSchemaKeywords(t *testing.T) {
 	var tool api.Tool
 	if err := json.Unmarshal([]byte(`{"type":"function","function":{"name":"find","parameters":{"type":"object","properties":{

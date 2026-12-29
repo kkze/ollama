@@ -34,14 +34,17 @@ func (r *Nemotron3NanoRenderer) Render(messages []api.Message, tools []api.Tool,
 	var sb strings.Builder
 	imageOffset := 0
 
-	enableThinking := r.resolveThinking(messages, thinkValue)
+	enableThinking := thinkValue == nil || thinkValue.Bool()
 	mediumEffort := r.variant == nemotron35 && thinkValue != nil && thinkValue.IsString() && thinkValue.String() == "medium"
 
 	// Extract system message if present
 	var systemMessage string
 	var loopMessages []api.Message
 	if len(messages) > 0 && messages[0].Role == "system" {
-		systemMessage = r.sanitizeSystemMessage(messages[0].Content)
+		systemMessage = nemotron3NanoRenderContent(messages[0].Content)
+		if r.variant == nemotron3Nano {
+			systemMessage, enableThinking = stripThinkToggles(systemMessage, enableThinking)
+		}
 		loopMessages = messages[1:]
 	} else {
 		loopMessages = messages
@@ -91,7 +94,8 @@ func (r *Nemotron3NanoRenderer) Render(messages []api.Message, tools []api.Tool,
 			sb.WriteString("<|im_start|>" + message.Role + "\n")
 			content := r.renderMessageContent(message, imageOffset)
 			if r.variant == nemotron3Nano {
-				content = strings.TrimSpace(stripThinkToggles(content))
+				content, enableThinking = stripThinkToggles(content, enableThinking)
+				content = strings.TrimSpace(content)
 			} else if message.Role == "user" && i == lastUserIdx && mediumEffort {
 				content += "\n\n{reasoning effort: efficient}"
 			}
@@ -365,42 +369,41 @@ func nemotron3NanoRenderContent(content any) string {
 	}
 }
 
-func (r *Nemotron3NanoRenderer) resolveThinking(messages []api.Message, thinkValue *api.ThinkValue) bool {
-	enableThinking := thinkValue == nil || thinkValue.Bool()
-	// Only Nano 3 interprets inline /think and /no_think toggles.
-	if r.variant != nemotron3Nano {
-		return enableThinking
+// Only standalone directives change the thinking mode. Preserve the whitespace
+// around them and leave paths, URLs and tags intact.
+func stripThinkToggles(content string, enabled bool) (string, bool) {
+	if !strings.Contains(content, "/think") && !strings.Contains(content, "/no_think") {
+		return content, enabled
 	}
-	for _, message := range messages {
-		if message.Role != "user" && message.Role != "system" {
+
+	var out strings.Builder
+	rest := content
+	var think, noThink bool
+	for field := range strings.FieldsSeq(content) {
+		_, rest, _ = strings.Cut(rest, field)
+		switch field {
+		case "/think":
+			think = true
+		case "/no_think":
+			noThink = true
+		default:
 			continue
 		}
-		content := message.Content
-		if strings.Contains(strings.ReplaceAll(content, "</think>", ""), "/think") {
-			enableThinking = true
-		} else if strings.Contains(content, "/no_think") {
-			enableThinking = false
+
+		// Copy only when we find a directive, keeping the original spacing.
+		if out.Cap() == 0 {
+			out.Grow(len(content))
 		}
+		start := len(content) - len(rest) - len(field)
+		out.WriteString(content[:start])
+		content = rest
 	}
-	return enableThinking
-}
-
-func (r *Nemotron3NanoRenderer) sanitizeSystemMessage(content string) string {
-	system := nemotron3NanoRenderContent(content)
-	if r.variant != nemotron3Nano {
-		return system
+	if !think && !noThink {
+		return content, enabled
 	}
-	return stripThinkToggles(system)
-}
-
-// stripThinkToggles removes the inline /think and /no_think markers the
-// template deletes once they have been read, while preserving a genuine
-// </think> tag that would otherwise be caught by the /think match.
-func stripThinkToggles(s string) string {
-	s = strings.ReplaceAll(s, "</think>", "<_end_think>")
-	s = strings.ReplaceAll(s, "/think", "")
-	s = strings.ReplaceAll(s, "/no_think", "")
-	return strings.ReplaceAll(s, "<_end_think>", "</think>")
+	out.WriteString(content)
+	// As in the template, /think wins within a single message.
+	return out.String(), think
 }
 
 func (r *Nemotron3NanoRenderer) formatPropertyType(propertyType api.PropertyType) string {
